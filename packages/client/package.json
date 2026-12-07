@@ -1,0 +1,25 @@
+{
+  "name": "@surge-dashboard/client",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./node": {
+      "types": "./src/node-transport.ts",
+      "default": "./src/node-transport.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@surge-dashboard/contract": "workspace:*",
+    "@surge-dashboard/core": "workspace:*"
+  }
+}
