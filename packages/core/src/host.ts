@@ -95,12 +95,12 @@ function parseIPv6Hextets(raw: string): number[] | null {
       (octets[0] << 8) | octets[1],
       (octets[2] << 8) | octets[3],
     ];
-    input = input.slice(0, lastColon);
-    if (input.endsWith(":")) {
-      // keep :: intact, e.g. "::ffff:127.0.0.1" -> "::ffff"
-      if (!input.endsWith("::")) {
-        input = input.slice(0, -1);
-      }
+    if (lastColon > 0 && input[lastColon - 1] === ":") {
+      // `::` immediately precedes the IPv4 tail (e.g. "64:ff9b::127.0.0.1");
+      // keep both colons of `::` intact.
+      input = input.slice(0, lastColon + 1);
+    } else {
+      input = input.slice(0, lastColon);
     }
   }
 

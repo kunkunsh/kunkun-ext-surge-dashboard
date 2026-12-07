@@ -44,6 +44,20 @@ describe("@surge-dashboard/core", () => {
     expect(ipv6.canonicalHost).toBe("::1");
     expect(ipv6.hostKind).toBe("ipv6");
     expect(ipv6.addressClass).toBe("loopback");
+
+    // P3-1: "::" immediately preceding an IPv4 tail preserves "::"
+    const publicV6WithV4Tail = canonicalizeHost("2001:db8::192.0.2.1");
+    expect(publicV6WithV4Tail.hostKind).toBe("ipv6");
+    expect(publicV6WithV4Tail.addressClass).toBe("public");
+    expect(publicV6WithV4Tail.canonicalHost).toBe("2001:db8::c000:201");
+
+    const ulaV6WithV4Tail = canonicalizeHost("fd00::127.0.0.1");
+    expect(ulaV6WithV4Tail.hostKind).toBe("ipv6");
+    expect(ulaV6WithV4Tail.addressClass).toBe("private-lan");
+    expect(ulaV6WithV4Tail.canonicalHost).toBe("fd00::7f00:1");
+
+    // Verify 64:ff9b::127.0.0.1 is parsed and specifically blocked as NAT64
+    expect(() => canonicalizeHost("64:ff9b::127.0.0.1")).toThrow(/NAT64/);
   });
 
   it("rejects SSRF, metadata, unspecified, mapped/NAT64/link-local/multicast, and non-canonical IP literals", () => {

@@ -40,11 +40,11 @@ export function createNodePinnedSurgeTransport(
     ReturnType<typeof createDnsRebindingValidator>
   >();
 
-  function getValidator(profileId: string, initialClass?: AddressClass) {
-    let validator = validatorsByProfile.get(profileId);
+  function getValidator(profileKey: string, initialClass?: AddressClass) {
+    let validator = validatorsByProfile.get(profileKey);
     if (!validator) {
       validator = createDnsRebindingValidator(initialClass);
-      validatorsByProfile.set(profileId, validator);
+      validatorsByProfile.set(profileKey, validator);
     }
     return validator;
   }
@@ -52,28 +52,30 @@ export function createNodePinnedSurgeTransport(
   return {
     async execute(request: SurgeRequest, externalSignal?: AbortSignal): Promise<SurgeResponse> {
       const { profile } = request;
+      const profileKey = `${profile.id}:${profile.scheme}:${profile.canonicalHost}:${profile.port}`;
       const validator = getValidator(
-        profile.id,
+        profileKey,
         profile.addressClass === "hostname" ? undefined : profile.addressClass,
       );
 
-      let pinnedAddress: { address: string; family: 4 | 6 };
+      let pinnedAddresses: readonly { address: string; family: 4 | 6 }[];
 
       if (profile.hostKind === "ipv4") {
         validator.validate([profile.canonicalHost]);
-        pinnedAddress = { address: profile.canonicalHost, family: 4 };
+        pinnedAddresses = [{ address: profile.canonicalHost, family: 4 }];
       } else if (profile.hostKind === "ipv6") {
         validator.validate([profile.canonicalHost]);
-        pinnedAddress = { address: profile.canonicalHost, family: 6 };
+        pinnedAddresses = [{ address: profile.canonicalHost, family: 6 }];
       } else {
         const records = await resolveDns(profile.canonicalHost);
         const validation = validator.validate(records.map((r) => r.address));
-        const firstPinnedIp = validation.pinnedIps[0]!;
-        const matchingRecord = records.find((r) => r.address === firstPinnedIp) ?? records[0]!;
-        pinnedAddress = {
-          address: firstPinnedIp,
-          family: matchingRecord.family,
-        };
+        pinnedAddresses = validation.pinnedIps.map((ip) => {
+          const matchingRecord = records.find((r) => r.address === ip);
+          return {
+            address: ip,
+            family: matchingRecord?.family ?? (ip.includes(":") ? 6 : 4),
+          };
+        });
       }
 
       const url = new URL(request.url);
@@ -82,28 +84,60 @@ export function createNodePinnedSurgeTransport(
 
       return new Promise<SurgeResponse>((resolve, reject) => {
         let settled = false;
+        let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+        const clearDeadline = () => {
+          if (deadlineTimer !== undefined) {
+            clearTimeout(deadlineTimer);
+            deadlineTimer = undefined;
+          }
+        };
         const finishReject = (err: SurgeError) => {
           if (!settled) {
             settled = true;
+            clearDeadline();
             reject(err);
           }
         };
         const finishResolve = (res: SurgeResponse) => {
           if (!settled) {
             settled = true;
+            clearDeadline();
             resolve(res);
           }
         };
 
         const lookup: http.AgentOptions["lookup"] = (_hostname, opts, cb) => {
-          if (typeof opts === "object" && opts !== null && opts.all) {
-            const addrs: LookupAddress[] = [
-              { address: pinnedAddress.address, family: pinnedAddress.family },
-            ];
-            cb(null, addrs as unknown as string, pinnedAddress.family);
+          const requestedFamily =
+            typeof opts === "object" &&
+            opts !== null &&
+            (opts.family === 4 || opts.family === 6)
+              ? opts.family
+              : undefined;
+          const filtered =
+            requestedFamily !== undefined
+              ? pinnedAddresses.filter((a) => a.family === requestedFamily)
+              : pinnedAddresses;
+          if (filtered.length === 0) {
+            cb(
+              new SurgeError(
+                "FORBIDDEN_HOST",
+                `No pinned address matches requested family ${requestedFamily}`,
+              ),
+              "",
+              4,
+            );
             return;
           }
-          cb(null, pinnedAddress.address, pinnedAddress.family);
+          if (typeof opts === "object" && opts !== null && opts.all) {
+            const addrs: LookupAddress[] = filtered.map((a) => ({
+              address: a.address,
+              family: a.family,
+            }));
+            cb(null, addrs as unknown as string, filtered[0]!.family);
+            return;
+          }
+          const chosen = filtered[0]!;
+          cb(null, chosen.address, chosen.family);
         };
 
         const req = mod.request(
@@ -201,7 +235,7 @@ export function createNodePinnedSurgeTransport(
           },
         );
 
-        req.setTimeout(request.timeoutMs, () => {
+        deadlineTimer = setTimeout(() => {
           req.destroy();
           finishReject(
             new SurgeError(
@@ -209,7 +243,9 @@ export function createNodePinnedSurgeTransport(
               `Request timed out after ${request.timeoutMs}ms`,
             ),
           );
-        });
+        }, request.timeoutMs);
+
+        req.on("close", clearDeadline);
 
         const onAbort = () => {
           req.destroy();

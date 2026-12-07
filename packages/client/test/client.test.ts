@@ -213,7 +213,8 @@ describe("@surge-dashboard/client", () => {
   });
 
   it("createNodePinnedSurgeTransport enforces redirects, 5MB limit, and DNS rebinding pinning against real HTTP server", async () => {
-    let mode: "ok" | "redirect" | "oversize" = "ok";
+    let mode: "ok" | "redirect" | "oversize" | "slow-drip" = "ok";
+    let dripInterval: ReturnType<typeof setInterval> | undefined;
 
     const server = http.createServer((req, res) => {
       if (mode === "redirect") {
@@ -225,6 +226,22 @@ describe("@surge-dashboard/client", () => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.write(Buffer.alloc(MAX_RESPONSE_BYTES + 64, 0x61));
         res.end();
+        return;
+      }
+      if (mode === "slow-drip") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.write("{");
+        dripInterval = setInterval(() => {
+          if (!res.destroyed) {
+            res.write(" ");
+          }
+        }, 20);
+        res.on("close", () => {
+          if (dripInterval) {
+            clearInterval(dripInterval);
+            dripInterval = undefined;
+          }
+        });
         return;
       }
       expect(req.headers["x-key"]).toBe("test-secret-key-xyz");
@@ -272,6 +289,79 @@ describe("@surge-dashboard/client", () => {
       await expect(client.getTrafficSpeed()).rejects.toMatchObject({
         code: "PAYLOAD_TOO_LARGE",
       });
+
+      // P2-1: slow-drip streaming response still hits total wall-clock timeoutMs
+      mode = "slow-drip";
+      const slowDripClient = new SurgeClient({
+        profile: {
+          id: "slow-drip",
+          label: "Slow Drip",
+          scheme: "http",
+          host: "127.0.0.1",
+          port,
+        },
+        keyStore,
+        transport,
+        timeoutMs: 80,
+      });
+      keyStore.setKey("slow-drip", "test-secret-key-xyz");
+      await expect(slowDripClient.getTrafficSpeed()).rejects.toMatchObject({
+        code: "TIMEOUT",
+      });
+
+      // P2-2: editing a profile's host/port/scheme with the same profile.id does not reuse stale pin
+      mode = "ok";
+      keyStore.setKey("editable-profile", "test-secret-key-xyz");
+      const lanFirstClient = new SurgeClient({
+        profile: {
+          id: "editable-profile",
+          label: "Editable",
+          scheme: "http",
+          host: "10.255.255.1",
+          port,
+          allowInsecureRemoteHttp: true,
+        },
+        keyStore,
+        transport,
+        timeoutMs: 50,
+      });
+      await expect(lanFirstClient.getTrafficSpeed()).rejects.toMatchObject({
+        code: "TIMEOUT",
+      });
+      const editedLoopbackClient = new SurgeClient({
+        profile: {
+          id: "editable-profile",
+          label: "Editable",
+          scheme: "http",
+          host: "127.0.0.1",
+          port,
+        },
+        keyStore,
+        transport,
+      });
+      expect((await editedLoopbackClient.getTrafficSpeed()).in).toBe(100);
+
+      // P3-2: multi-IP lookup returns all validated pinnedIps so autoSelectFamily can fall back
+      keyStore.setKey("multi-ip", "test-secret-key-xyz");
+      const multiIpTransport = createNodePinnedSurgeTransport({
+        resolveDns: async () => [
+          { address: "::1", family: 6 },
+          { address: "127.0.0.1", family: 4 },
+        ],
+      });
+      const multiIpClient = new SurgeClient({
+        profile: {
+          id: "multi-ip",
+          label: "Multi IP",
+          scheme: "http",
+          host: "multi.example.local",
+          port,
+          allowInsecureRemoteHttp: true,
+        },
+        keyStore,
+        transport: multiIpTransport,
+      });
+      expect((await multiIpClient.getTrafficSpeed()).in).toBe(100);
 
       // DNS rebinding negative control: public -> loopback rejected at connect time
       let dnsPhase = 0;
