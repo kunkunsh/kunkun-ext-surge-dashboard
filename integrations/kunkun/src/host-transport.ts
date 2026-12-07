@@ -1,4 +1,4 @@
-import { RPCChannel, iframeChildTransport } from "kkrpc/browser";
+import { RPCChannel, iframeChildTransport, type RPCMessage, type Transport } from "kkrpc/browser";
 import type { SurgeRequest, SurgeResponse, SurgeTransport } from "@surge-dashboard/client";
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -47,9 +47,9 @@ export interface KunkunFrameTransportOptions {
 }
 
 interface KunkunShellRemoteApi {
-  readonly host: KunkunProfileNetworkHost;
+  readonly network: KunkunProfileNetworkHost["network"];
   readonly frame?: {
-    hello?: (range: { min: number; max: number }) => Promise<{ protocolVersion?: number } | number>;
+    hello?: (range: { min: number; max: number }) => Promise<{ version?: number; protocolVersion?: number } | number>;
     getSurface?: () => Promise<unknown>;
     getTheme?: () => Promise<unknown>;
     ready?: () => Promise<void>;
@@ -79,9 +79,10 @@ export function resolveParentOrigin(): string {
   return parsed.origin;
 }
 
-export async function defaultConnectHost(): Promise<KunkunHostConnection> {
-  const targetOrigin = resolveParentOrigin();
-  const transport = iframeChildTransport({ targetOrigin });
+export async function defaultConnectHost(
+  options?: { readonly transport?: Transport<RPCMessage> },
+): Promise<KunkunHostConnection> {
+  const transport = options?.transport ?? iframeChildTransport({ targetOrigin: resolveParentOrigin() });
   const noop = () => {};
   const frameApi = {
     onThemeChange: noop,
@@ -97,8 +98,9 @@ export async function defaultConnectHost(): Promise<KunkunHostConnection> {
   try {
     const helloResult = await remote.frame?.hello?.({ min: 1, max: 4 });
     if (typeof helloResult === "number") protocolVersion = helloResult;
-    else if (isRecord(helloResult) && typeof helloResult["protocolVersion"] === "number") {
-      protocolVersion = helloResult["protocolVersion"];
+    else if (isRecord(helloResult)) {
+      if (typeof helloResult["version"] === "number") protocolVersion = helloResult["version"];
+      else if (typeof helloResult["protocolVersion"] === "number") protocolVersion = helloResult["protocolVersion"];
     }
   } catch {
     protocolVersion = 1;
@@ -110,7 +112,7 @@ export async function defaultConnectHost(): Promise<KunkunHostConnection> {
   }
   try { await remote.frame?.ready?.(); } catch { /* optional */ }
 
-  return { host: remote.host };
+  return { host: { network: remote.network } };
 }
 
 export function extractSafeQuery(rawUrl: string): Record<string, string | number | boolean> | undefined {

@@ -10,8 +10,10 @@ import {
   type SurgeErrorCode,
 } from "@surge-dashboard/contract";
 import { SessionKeyStore, SurgeError } from "@surge-dashboard/core";
+import { RPCChannel, type RPCMessage, type Transport } from "kkrpc/browser";
 import {
   createKunkunFrameTransport,
+  defaultConnectHost,
   extractSafeQuery,
   resolveParentOrigin,
   type ConnectHostFn,
@@ -539,5 +541,99 @@ describe("@surge-dashboard/kunkun host-transport, manifest & bundle", () => {
 
   it("resolveParentOrigin fails closed when parent origin is missing in non-iframe environment", () => {
     expect(() => resolveParentOrigin()).toThrowError(SurgeError);
+  });
+
+  it("completes v2.1 kkrpc handshake ({ version: 4 }) and top-level network.profileRequest over two-sided RPCChannel (P1-R2-1, P2-R2-1)", async () => {
+    const clientListeners = new Set<(msg: RPCMessage) => void>();
+    const shellListeners = new Set<(msg: RPCMessage) => void>();
+
+    const clientTransport: Transport<RPCMessage> = {
+      send(msg) {
+        queueMicrotask(() => {
+          for (const listener of shellListeners) listener(msg);
+        });
+      },
+      subscribe(listener) {
+        clientListeners.add(listener);
+        return () => clientListeners.delete(listener);
+      },
+    };
+    const shellTransport: Transport<RPCMessage> = {
+      send(msg) {
+        queueMicrotask(() => {
+          for (const listener of clientListeners) listener(msg);
+        });
+      },
+      subscribe(listener) {
+        shellListeners.add(listener);
+        return () => shellListeners.delete(listener);
+      },
+    };
+
+    const calls: string[] = [];
+    const shellApi = {
+      frame: {
+        async hello(range: { min: number; max: number }) {
+          calls.push(`frame.hello(${range.min}-${range.max})`);
+          return { version: 4 };
+        },
+        async getSurface() {
+          calls.push("frame.getSurface");
+          return "main";
+        },
+        async getTheme() {
+          calls.push("frame.getTheme");
+          return "dark";
+        },
+        async ready() {
+          calls.push("frame.ready");
+        },
+      },
+      network: {
+        async profileRequest(
+          req: ProfileNetworkRequest,
+        ): Promise<ProfileNetworkResponse> {
+          calls.push(`network.profileRequest(${req.path})`);
+          return {
+            status: 200,
+            statusText: "OK",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              proxies: ["ProxyA"],
+              "policy-groups": ["Auto"],
+            }),
+          };
+        },
+      },
+    };
+
+    new RPCChannel(shellTransport, { expose: shellApi });
+
+    const keyStore = new SessionKeyStore();
+    keyStore.setKey("p1", "loopback-kkrpc-key");
+    const client = new SurgeClient({
+      profile: {
+        id: "p1",
+        label: "Local",
+        scheme: "http",
+        host: "127.0.0.1",
+        port: 6171,
+        allowInsecureRemoteHttp: false,
+      },
+      keyStore,
+      transport: createKunkunFrameTransport({
+        connectHost: () => defaultConnectHost({ transport: clientTransport }),
+      }),
+    });
+
+    const policies = await client.getPolicies();
+    expect(policies.proxies).toEqual(["ProxyA"]);
+    expect(calls).toEqual([
+      "frame.hello(1-4)",
+      "frame.getSurface",
+      "frame.getTheme",
+      "frame.ready",
+      "network.profileRequest(/v1/policies)",
+    ]);
   });
 });
