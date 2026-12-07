@@ -1,0 +1,5 @@
+kunkun-ext-surge-dashboard
+Copyright 2026 Huakun Shen / kunkunsh contributors
+
+This product is licensed under the Apache License, Version 2.0.
+Clean-room implementation targeting the public documented Surge HTTP API (manual.nssurge.com).
