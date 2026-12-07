@@ -58,6 +58,49 @@ importers:
         specifier: ^6.3.5
         version: 6.4.6(@types/node@22.20.7)
 
+  integrations/kunkun:
+    dependencies:
+      '@surge-dashboard/client':
+        specifier: workspace:*
+        version: link:../../packages/client
+      '@surge-dashboard/contract':
+        specifier: workspace:*
+        version: link:../../packages/contract
+      '@surge-dashboard/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@surge-dashboard/web-ui':
+        specifier: workspace:*
+        version: link:../../packages/web-ui
+      kkrpc:
+        specifier: ^2.1.0
+        version: 2.1.0(typescript@5.9.3)(ws@8.23.1)
+      react:
+        specifier: ^19.1.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.1.0
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@testing-library/react':
+        specifier: ^16.3.0
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: ^19.1.2
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.1.2
+        version: 19.3.0(@types/react@19.3.3)
+      '@vitejs/plugin-react':
+        specifier: ^4.4.1
+        version: 4.7.0(vite@6.4.6(@types/node@22.20.7))
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
+      vite:
+        specifier: ^6.3.5
+        version: 6.4.6(@types/node@22.20.7)
+
   packages/client:
     dependencies:
       '@surge-dashboard/contract':
@@ -843,6 +886,10 @@ packages:
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
 
+  copy-anything@4.1.5:
+    resolution: {integrity: sha512-vePst2VLTSqPglW7Q98VwFpGiGpOHTyXIo81MO5VyLecA5zMbZw/P/V1vmwD1jksa2iJpn/YkDrJ3XhTfzUyhQ==}
+    engines: {node: '>=18'}
+
   cssstyle@4.6.0:
     resolution: {integrity: sha512-2z+rWdzbbSZv6/rhtvzvqeZQHrBaqgogqt85sqFNbabZOuFbCVFb8kPeEtZjiKkbrm395irpNKiYeFeLiQnFPg==}
     engines: {node: '>=18'}
@@ -970,6 +1017,42 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
+  kkrpc@2.1.0:
+    resolution: {integrity: sha512-ijiqw6g83paCFtwN9vjp093F4VUKuq5PT6C9VoCgRqlUGefCYR1LIVzC+4MNodB+sXfjO9z3cM4aeC2QDYIFGQ==}
+    peerDependencies:
+      '@nats-io/transport-node': ^3.3.0
+      '@tauri-apps/plugin-shell': ^2.2.0
+      amqplib: ^0.10.9
+      elysia: ^1.0.0
+      hono: ^4.10.4
+      ioredis: ^5.0.0
+      kafkajs: ^2.2.4
+      socket.io: ^4.0.0
+      socket.io-client: ^4.0.0
+      typescript: ^5.0.0 || ^6.0.0
+      ws: ^8.18.0
+    peerDependenciesMeta:
+      '@nats-io/transport-node':
+        optional: true
+      '@tauri-apps/plugin-shell':
+        optional: true
+      amqplib:
+        optional: true
+      elysia:
+        optional: true
+      hono:
+        optional: true
+      ioredis:
+        optional: true
+      kafkajs:
+        optional: true
+      socket.io:
+        optional: true
+      socket.io-client:
+        optional: true
+      ws:
+        optional: true
+
   loupe@3.2.1:
     resolution: {integrity: sha512-CdzqowRJCeLU72bHvWqwRBBlLcMEtIvGrlvef74kMnV2AolS9Y8xUv1I0U/MNAWMhBlKIoyuEgoJ0t/bbwHbLQ==}
 
@@ -1088,6 +1171,10 @@ packages:
 
   strip-literal@3.1.0:
     resolution: {integrity: sha512-8r3mkIM/2+PpjHoOtiAW8Rg3jJLHaV7xPwG+YRGrv6FP0wwk/toTpATxWYOW0BKdWwl82VT2tFYi5DlROa0Mxg==}
+
+  superjson@2.2.7:
+    resolution: {integrity: sha512-QK/H+tosbovdRvIuGqcWn8g3IxPZY7B8ZPowCAmWsV8bPvCk+bGMlZt90C4AxZjnzMO2WBRDacr1+0i1AOy/5g==}
+    engines: {node: '>=16'}
 
   symbol-tree@3.2.4:
     resolution: {integrity: sha512-9QNk5KwDF+Bvz+PyObkmSYjI5ksVUYtjW7AU22r2NKcfLJcXp96hkDWU3+XndOsUb+AQ9QhfzfCT2O+CNWT5Tw==}
@@ -1863,6 +1950,8 @@ snapshots:
 
   convert-source-map@2.0.0: {}
 
+  copy-anything@4.1.5: {}
+
   cssstyle@4.6.0:
     dependencies:
       '@asamuzakjp/css-color': 3.2.0
@@ -2027,6 +2116,13 @@ snapshots:
 
   json5@2.2.3: {}
 
+  kkrpc@2.1.0(typescript@5.9.3)(ws@8.23.1):
+    dependencies:
+      superjson: 2.2.7
+      typescript: 5.9.3
+    optionalDependencies:
+      ws: 8.23.1
+
   loupe@3.2.1: {}
 
   lru-cache@10.4.3: {}
@@ -2145,6 +2241,10 @@ snapshots:
   strip-literal@3.1.0:
     dependencies:
       js-tokens: 9.0.1
+
+  superjson@2.2.7:
+    dependencies:
+      copy-anything: 4.1.5
 
   symbol-tree@3.2.4: {}
 

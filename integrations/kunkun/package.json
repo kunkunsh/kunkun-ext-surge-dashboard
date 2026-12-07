@@ -1,0 +1,47 @@
+{
+  "name": "@surge-dashboard/kunkun",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "kunkun": {
+    "identifier": "sh.kunkun.surge-dashboard",
+    "name": "Surge Dashboard",
+    "description": "Read-only Surge HTTP API dashboard",
+    "permissions": [
+      "network:profile-request"
+    ],
+    "commands": [
+      {
+        "name": "surge-dashboard",
+        "title": "Surge Dashboard",
+        "mode": "frame",
+        "main": "dist/index.html"
+      }
+    ]
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@surge-dashboard/client": "workspace:*",
+    "@surge-dashboard/contract": "workspace:*",
+    "@surge-dashboard/core": "workspace:*",
+    "@surge-dashboard/web-ui": "workspace:*",
+    "kkrpc": "^2.1.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "jsdom": "^26.1.0",
+    "vite": "^6.3.5"
+  }
+}
