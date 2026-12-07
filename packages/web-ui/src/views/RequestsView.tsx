@@ -34,13 +34,6 @@ export interface RequestsViewProps {
   readonly searchQuery: string;
   readonly sidebarFilter: string;
   readonly resetKey: string;
-  readonly onPollingMeta?: (meta: {
-    stale: boolean;
-    lastSuccessAt: number | null;
-    errorMessage: string | null;
-    refresh: () => void;
-    intervalMs: number;
-  }) => void;
 }
 
 export function RequestsView({

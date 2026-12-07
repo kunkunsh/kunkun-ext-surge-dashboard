@@ -20,10 +20,18 @@ export interface TrafficViewProps {
   readonly resetKey: string;
 }
 
+interface FallbackSpeedState {
+  readonly inRate: number;
+  readonly outRate: number;
+  readonly dlHistory: readonly number[];
+  readonly ulHistory: readonly number[];
+}
+
 interface TrafficPollBundle {
   readonly traffic: TrafficResponse;
   readonly speed: TrafficSpeedResponse | null;
   readonly speedSupported: boolean;
+  readonly fallbackSpeed: FallbackSpeedState | null;
 }
 
 function SpeedSparkline({
@@ -112,6 +120,7 @@ export function TrafficView({
       const traffic = await client.getTraffic(signal);
       let speed: TrafficSpeedResponse | null = null;
       let speedSupported = true;
+      let fallbackSpeed: FallbackSpeedState | null = null;
       try {
         speed = await client.getTrafficSpeed(signal);
       } catch (err) {
@@ -138,11 +147,17 @@ export function TrafficView({
           prev.timestamp = now;
           prev.totalIn = summary.totalIn;
           prev.totalOut = summary.totalOut;
+          fallbackSpeed = {
+            inRate: prev.lastInRate,
+            outRate: prev.lastOutRate,
+            dlHistory: prev.dlHistory,
+            ulHistory: prev.ulHistory,
+          };
         } else {
           throw err;
         }
       }
-      return { traffic, speed, speedSupported };
+      return { traffic, speed, speedSupported, fallbackSpeed };
     },
   });
 
@@ -169,16 +184,16 @@ export function TrafficView({
   const speedSupported = state.snapshot?.speedSupported ?? true;
   const currentInSpeed = state.snapshot?.speed
     ? state.snapshot.speed.in
-    : prevDeltaSampleRef.current.lastInRate;
+    : (state.snapshot?.fallbackSpeed?.inRate ?? 0);
   const currentOutSpeed = state.snapshot?.speed
     ? state.snapshot.speed.out
-    : prevDeltaSampleRef.current.lastOutRate;
+    : (state.snapshot?.fallbackSpeed?.outRate ?? 0);
   const dlHistory = state.snapshot?.speed
     ? state.snapshot.speed.downloadSpeedHistory
-    : prevDeltaSampleRef.current.dlHistory;
+    : (state.snapshot?.fallbackSpeed?.dlHistory ?? []);
   const ulHistory = state.snapshot?.speed
     ? state.snapshot.speed.uploadSpeedHistory
-    : prevDeltaSampleRef.current.ulHistory;
+    : (state.snapshot?.fallbackSpeed?.ulHistory ?? []);
 
   return (
     <div className="sd-view-main">

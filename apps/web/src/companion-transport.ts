@@ -18,12 +18,63 @@ export interface CompanionProxyTransportOptions {
 }
 
 const ERROR_CODE_SET = new Set<string>(SURGE_ERROR_CODES);
+const LOOPBACK_PROXY_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
+
+/**
+ * Validates that a Companion Proxy URL is strictly an http:// loopback origin
+ * (127.0.0.1, ::1, or localhost) with no userinfo, path, query, or fragment.
+ */
+export function validateLoopbackProxyOrigin(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new SurgeError(
+      "INVALID_PROFILE",
+      "Companion Proxy URL must be a valid http:// loopback URL (e.g. http://127.0.0.1:6179)",
+    );
+  }
+
+  if (parsed.protocol !== "http:") {
+    throw new SurgeError(
+      "INVALID_PROFILE",
+      "Companion Proxy URL must use http:// on loopback",
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw new SurgeError(
+      "INVALID_PROFILE",
+      "Companion Proxy URL must not contain userinfo",
+    );
+  }
+  if (
+    (parsed.pathname !== "" && parsed.pathname !== "/") ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new SurgeError(
+      "INVALID_PROFILE",
+      "Companion Proxy URL must be a bare origin without path, query, or hash",
+    );
+  }
+
+  const normalizedHost = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!LOOPBACK_PROXY_HOSTS.has(normalizedHost)) {
+    throw new SurgeError(
+      "FORBIDDEN_HOST",
+      `Companion Proxy URL must target loopback (127.0.0.1, ::1, or localhost); got "${parsed.hostname}"`,
+    );
+  }
+
+  return parsed.origin;
+}
 
 export function createCompanionProxyTransport(
   options: CompanionProxyTransportOptions,
 ): SurgeTransport {
   const baseFetch = createFetchSurgeTransport(options.fetchImpl);
-  const normalizedProxyOrigin = new URL(options.proxyOrigin).origin;
+  const normalizedProxyOrigin = validateLoopbackProxyOrigin(options.proxyOrigin);
 
   return {
     async execute(

@@ -5,7 +5,10 @@ import {
   SurgeDashboardApp,
   type SurgeClientFactory,
 } from "@surge-dashboard/web-ui";
-import { createCompanionProxyTransport } from "./companion-transport.js";
+import {
+  createCompanionProxyTransport,
+  validateLoopbackProxyOrigin,
+} from "./companion-transport.js";
 
 type TransportMode = "companion" | "direct";
 
@@ -17,6 +20,18 @@ export function App() {
   const tokenInputRef = useRef<HTMLInputElement>(null);
   const [companionTokenVersion, setCompanionTokenVersion] = useState(0);
   const companionTokenRef = useRef<string>("");
+
+  const proxyOriginError = useMemo(() => {
+    if (transportMode !== "companion") return null;
+    try {
+      validateLoopbackProxyOrigin(proxyOrigin);
+      return null;
+    } catch (err) {
+      return err instanceof Error
+        ? err.message
+        : "Invalid loopback Companion Proxy URL";
+    }
+  }, [transportMode, proxyOrigin]);
 
   const createClient: SurgeClientFactory = useCallback(
     (profile, store) => {
@@ -67,6 +82,7 @@ export function App() {
                 value={proxyOrigin}
                 onChange={(e) => setProxyOrigin(e.target.value)}
                 placeholder="http://127.0.0.1:6179"
+                aria-invalid={proxyOriginError !== null}
               />
             </label>
             <label className="sd-field">
@@ -85,6 +101,11 @@ export function App() {
           </>
         ) : null}
       </div>
+      {proxyOriginError ? (
+        <div className="sd-banner sd-banner-error" role="alert">
+          {proxyOriginError}
+        </div>
+      ) : null}
     </div>
   );
 

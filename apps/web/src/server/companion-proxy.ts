@@ -60,9 +60,29 @@ function readSingleHeader(
   req: IncomingMessage,
   name: string,
 ): string | undefined {
-  const raw = req.headers[name.toLowerCase()];
+  const lower = name.toLowerCase();
+  if (Array.isArray(req.rawHeaders)) {
+    let count = 0;
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      if (req.rawHeaders[i]?.toLowerCase() === lower) {
+        count += 1;
+        if (count > 1) {
+          throw new SurgeError(
+            "INVALID_PROFILE",
+            `Duplicate "${name}" header is forbidden`,
+          );
+        }
+      }
+    }
+  }
+  const raw = req.headers[lower];
+  if (Array.isArray(raw)) {
+    throw new SurgeError(
+      "INVALID_PROFILE",
+      `Duplicate "${name}" header is forbidden`,
+    );
+  }
   if (typeof raw === "string") return raw;
-  if (Array.isArray(raw)) return raw[0];
   return undefined;
 }
 
@@ -135,7 +155,16 @@ export async function startCompanionProxy(
   });
 
   const server = http.createServer(async (req, res) => {
-    const requestOrigin = readSingleHeader(req, "origin");
+    let requestOrigin: string | undefined;
+    try {
+      requestOrigin = readSingleHeader(req, "origin");
+    } catch (err) {
+      sendJson(res, 400, {
+        code: "INVALID_PROFILE",
+        message: err instanceof Error ? err.message : "Invalid Origin header",
+      });
+      return;
+    }
 
     // Mandatory strict single-origin check on EVERY request (including OPTIONS)
     if (!requestOrigin || requestOrigin !== allowedOrigin) {
@@ -146,158 +175,191 @@ export async function startCompanionProxy(
       return;
     }
 
-    if (req.method === "OPTIONS") {
-      const reqMethod = readSingleHeader(req, "access-control-request-method");
-      if (reqMethod && reqMethod.toUpperCase() !== "GET") {
-        sendJson(res, 403, {
-          code: "FORBIDDEN_HOST",
-          message: "Only GET preflight is permitted",
+    try {
+      if (req.method === "OPTIONS") {
+        const reqMethod = readSingleHeader(req, "access-control-request-method");
+        if (reqMethod && reqMethod.toUpperCase() !== "GET") {
+          sendJson(res, 403, {
+            code: "FORBIDDEN_HOST",
+            message: "Only GET preflight is permitted",
+          });
+          return;
+        }
+        res.writeHead(204, {
+          "Access-Control-Allow-Origin": allowedOrigin,
+          "Access-Control-Allow-Methods": "GET, OPTIONS",
+          "Access-Control-Allow-Headers": CORS_ALLOW_HEADERS,
+          "Access-Control-Max-Age": "600",
+          Vary: "Origin",
         });
+        res.end();
         return;
       }
-      res.writeHead(204, {
-        "Access-Control-Allow-Origin": allowedOrigin,
-        "Access-Control-Allow-Methods": "GET, OPTIONS",
-        "Access-Control-Allow-Headers": CORS_ALLOW_HEADERS,
-        "Access-Control-Max-Age": "600",
-        Vary: "Origin",
-      });
-      res.end();
-      return;
-    }
 
-    // Per-run random token verification
-    const providedToken = readSingleHeader(req, "x-companion-token") ?? "";
-    if (!providedToken || !constantTimeTokenMatch(providedToken, token)) {
-      sendJson(
-        res,
-        401,
-        {
-          code: "UNAUTHORIZED",
-          message: "Missing or invalid X-Companion-Token",
-        },
-        allowedOrigin,
-      );
-      return;
-    }
+      // Per-run random token verification
+      const providedToken = readSingleHeader(req, "x-companion-token") ?? "";
+      if (!providedToken || !constantTimeTokenMatch(providedToken, token)) {
+        sendJson(
+          res,
+          401,
+          {
+            code: "UNAUTHORIZED",
+            message: "Missing or invalid X-Companion-Token",
+          },
+          allowedOrigin,
+        );
+        return;
+      }
 
-    if (req.method !== "GET") {
-      sendJson(
-        res,
-        405,
-        {
-          code: "FORBIDDEN_HOST",
-          message: "Only GET method is allowed on v1 read-only Surge routes",
-        },
-        allowedOrigin,
-      );
-      return;
-    }
+      if (req.method !== "GET") {
+        sendJson(
+          res,
+          405,
+          {
+            code: "FORBIDDEN_HOST",
+            message: "Only GET method is allowed on v1 read-only Surge routes",
+          },
+          allowedOrigin,
+        );
+        return;
+      }
 
-    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-    try {
-      assertAllowedSurgeRequest("GET", reqUrl.pathname);
-    } catch (err) {
-      sendJson(
-        res,
-        403,
-        {
-          code: "FORBIDDEN_HOST",
-          message:
-            err instanceof Error
-              ? err.message
-              : "Route is not in the v1 read-only allowlist",
-        },
-        allowedOrigin,
-      );
-      return;
-    }
+      let reqUrl: URL;
+      try {
+        reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      } catch {
+        sendJson(
+          res,
+          400,
+          {
+            code: "INVALID_PROFILE",
+            message: "Malformed request URL",
+          },
+          allowedOrigin,
+        );
+        return;
+      }
 
-    const targetScheme = readSingleHeader(req, "x-surge-target-scheme") ?? "";
-    const targetHost = readSingleHeader(req, "x-surge-target-host") ?? "";
-    const targetPortRaw = readSingleHeader(req, "x-surge-target-port") ?? "";
-    const allowInsecureRaw =
-      readSingleHeader(req, "x-surge-allow-insecure-http") ?? "false";
-    const xKey = readSingleHeader(req, "x-key") ?? "";
+      try {
+        assertAllowedSurgeRequest("GET", reqUrl.pathname);
+      } catch (err) {
+        sendJson(
+          res,
+          403,
+          {
+            code: "FORBIDDEN_HOST",
+            message:
+              err instanceof Error
+                ? err.message
+                : "Route is not in the v1 read-only allowlist",
+          },
+          allowedOrigin,
+        );
+        return;
+      }
 
-    const activeSecrets = [token, ...(xKey ? [xKey] : [])];
+      const targetScheme = readSingleHeader(req, "x-surge-target-scheme") ?? "";
+      const targetHost = readSingleHeader(req, "x-surge-target-host") ?? "";
+      const targetPortRaw = readSingleHeader(req, "x-surge-target-port") ?? "";
+      const allowInsecureRaw =
+        readSingleHeader(req, "x-surge-allow-insecure-http") ?? "false";
+      const xKey = readSingleHeader(req, "x-key") ?? "";
 
-    try {
-      const profileCandidate = ProfileSchema.safeParse({
-        id: "companion-target",
-        label: "Companion Target",
-        scheme: targetScheme,
-        host: targetHost,
-        port: Number(targetPortRaw),
-        allowInsecureRemoteHttp: allowInsecureRaw === "true",
-      });
-      if (!profileCandidate.success) {
-        throw new SurgeError(
-          "INVALID_PROFILE",
-          "Invalid target Surge profile headers",
+      const activeSecrets = [token, ...(xKey ? [xKey] : [])];
+
+      try {
+        const profileCandidate = ProfileSchema.safeParse({
+          id: "companion-target",
+          label: "Companion Target",
+          scheme: targetScheme,
+          host: targetHost,
+          port: Number(targetPortRaw),
+          allowInsecureRemoteHttp: allowInsecureRaw === "true",
+        });
+        if (!profileCandidate.success) {
+          throw new SurgeError(
+            "INVALID_PROFILE",
+            "Invalid target Surge profile headers",
+          );
+        }
+        const validatedProfile = validateProfile(profileCandidate.data);
+        const validKey = validateApiKey(xKey);
+
+        const upstreamUrl = `${validatedProfile.origin}${reqUrl.pathname}${reqUrl.search}`;
+        const abortController = new AbortController();
+        res.on("close", () => {
+          if (!res.writableFinished) {
+            abortController.abort();
+          }
+        });
+
+        const upstreamRes = await upstreamTransport.execute(
+          {
+            method: "GET",
+            url: upstreamUrl,
+            path: reqUrl.pathname as SurgeReadOnlyRoute,
+            headers: {
+              "X-Key": validKey,
+              Accept: "application/json",
+            },
+            timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+            maxResponseBytes: MAX_RESPONSE_BYTES,
+            profile: validatedProfile,
+          },
+          abortController.signal,
+        );
+
+        log(`[companion] GET ${reqUrl.pathname} -> ${upstreamRes.status}`);
+
+        res.writeHead(upstreamRes.status, {
+          "Content-Type":
+            upstreamRes.headers["content-type"] ??
+            "application/json; charset=utf-8",
+          "Access-Control-Allow-Origin": allowedOrigin,
+          "Cache-Control": "no-store",
+          Vary: "Origin",
+        });
+        res.end(upstreamRes.bodyText);
+      } catch (err) {
+        const sanitized = redactSecrets(
+          err instanceof Error ? err : new Error(String(err)),
+          activeSecrets,
+        );
+        const surgeErr =
+          sanitized instanceof SurgeError
+            ? sanitized
+            : new SurgeError(
+                err instanceof SurgeError ? err.code : "NETWORK_ERROR",
+                sanitized.message,
+              );
+
+        const status = statusForSurgeError(surgeErr);
+        log(
+          `[companion] GET ${reqUrl.pathname} -> ERROR ${surgeErr.code} (${status})`,
+        );
+        sendJson(
+          res,
+          status,
+          {
+            code: surgeErr.code,
+            message: surgeErr.message,
+          },
+          allowedOrigin,
         );
       }
-      const validatedProfile = validateProfile(profileCandidate.data);
-      const validKey = validateApiKey(xKey);
-
-      const upstreamUrl = `${validatedProfile.origin}${reqUrl.pathname}${reqUrl.search}`;
-      const abortController = new AbortController();
-      req.on("close", () => {
-        if (!res.writableEnded) {
-          abortController.abort();
-        }
-      });
-
-      const upstreamRes = await upstreamTransport.execute(
-        {
-          method: "GET",
-          url: upstreamUrl,
-          path: reqUrl.pathname as SurgeReadOnlyRoute,
-          headers: {
-            "X-Key": validKey,
-            Accept: "application/json",
-          },
-          timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
-          maxResponseBytes: MAX_RESPONSE_BYTES,
-          profile: validatedProfile,
-        },
-        abortController.signal,
-      );
-
-      log(`[companion] GET ${reqUrl.pathname} -> ${upstreamRes.status}`);
-
-      res.writeHead(upstreamRes.status, {
-        "Content-Type":
-          upstreamRes.headers["content-type"] ??
-          "application/json; charset=utf-8",
-        "Access-Control-Allow-Origin": allowedOrigin,
-        "Cache-Control": "no-store",
-        Vary: "Origin",
-      });
-      res.end(upstreamRes.bodyText);
     } catch (err) {
       const sanitized = redactSecrets(
         err instanceof Error ? err : new Error(String(err)),
-        activeSecrets,
+        [token],
       );
-      const surgeErr =
-        sanitized instanceof SurgeError
-          ? sanitized
-          : new SurgeError(
-              err instanceof SurgeError ? err.code : "NETWORK_ERROR",
-              sanitized.message,
-            );
-
-      const status = statusForSurgeError(surgeErr);
-      log(
-        `[companion] GET ${reqUrl.pathname} -> ERROR ${surgeErr.code} (${status})`,
-      );
+      const status =
+        err instanceof SurgeError && err.code === "INVALID_PROFILE" ? 400 : 500;
       sendJson(
         res,
         status,
         {
-          code: surgeErr.code,
-          message: surgeErr.message,
+          code: err instanceof SurgeError ? err.code : "NETWORK_ERROR",
+          message: sanitized.message,
         },
         allowedOrigin,
       );

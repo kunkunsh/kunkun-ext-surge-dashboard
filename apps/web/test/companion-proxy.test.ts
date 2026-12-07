@@ -1,11 +1,16 @@
 import http from "node:http";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { build as viteBuild } from "vite";
 import { afterEach, describe, expect, it } from "vitest";
 import { SurgeClient } from "@surge-dashboard/client";
 import { SessionKeyStore, SurgeError } from "@surge-dashboard/core";
 import { startCompanionProxy } from "../src/server/companion-proxy.js";
-import { createCompanionProxyTransport } from "../src/companion-transport.js";
+import {
+  createCompanionProxyTransport,
+  validateLoopbackProxyOrigin,
+} from "../src/companion-transport.js";
 
 describe("@surge-dashboard/web companion proxy & static bundle", () => {
   const cleanups: (() => Promise<void>)[] = [];
@@ -213,11 +218,153 @@ describe("@surge-dashboard/web companion proxy & static bundle", () => {
     expect(joinedLogs).not.toContain(proxy.token);
   });
 
-  it("produces relative asset paths in dist/index.html when built", () => {
-    const distHtmlPath = path.resolve(import.meta.dirname, "../dist/index.html");
-    const html = readFileSync(distHtmlPath, "utf8");
-    expect(html).toContain("./assets/");
-    expect(html).not.toContain('src="/assets/');
-    expect(html).not.toContain('href="/assets/');
+  it("handles malformed req.url, duplicate array headers, and premature res close cleanly (P2-2)", async () => {
+    let upstreamAborted = false;
+    const mockSurge = await startMockSurgeServer((req, res) => {
+      if (req.url === "/v1/events") {
+        req.on("close", () => {
+          upstreamAborted = true;
+        });
+        // Hold response open until aborted
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ events: [] }));
+    });
+
+    const allowedOrigin = "http://localhost:5173";
+    const proxy = await startCompanionProxy({
+      host: "127.0.0.1",
+      allowedOrigin,
+      log: () => {},
+    });
+    cleanups.push(() => proxy.close());
+
+    // 1. Malformed req.url via raw HTTP request (http://[::1 -> invalid URL)
+    const malformedStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: proxy.port,
+          method: "GET",
+          path: "//[::1",
+          headers: {
+            Origin: allowedOrigin,
+            "X-Companion-Token": proxy.token,
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    expect(malformedStatus).toBe(400);
+
+    // 2. Duplicate array-valued security header (Origin or X-Companion-Token) -> 400
+    const dupHeaderStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: proxy.port,
+          method: "GET",
+          path: "/v1/policies",
+          headers: {
+            Origin: allowedOrigin,
+            "X-Companion-Token": [proxy.token, "extra-token"],
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    expect(dupHeaderStatus).toBe(400);
+
+    // 3. Premature client disconnect aborts upstream via res.on("close")
+    await new Promise<void>((resolve) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: proxy.port,
+          method: "GET",
+          path: "/v1/events",
+          headers: {
+            Origin: allowedOrigin,
+            "X-Companion-Token": proxy.token,
+            "X-Surge-Target-Scheme": "http",
+            "X-Surge-Target-Host": "127.0.0.1",
+            "X-Surge-Target-Port": String(mockSurge.port),
+            "X-Key": "test-key",
+          },
+        },
+        () => {},
+      );
+      req.on("error", () => {});
+      req.end();
+      setTimeout(() => {
+        req.destroy();
+        setTimeout(resolve, 60);
+      }, 40);
+    });
+    expect(upstreamAborted).toBe(true);
+  });
+
+  it("enforces strict http:// loopback validation on proxyOrigin (P2-3)", () => {
+    expect(validateLoopbackProxyOrigin("http://127.0.0.1:6179")).toBe(
+      "http://127.0.0.1:6179",
+    );
+    expect(validateLoopbackProxyOrigin("http://localhost:6179")).toBe(
+      "http://localhost:6179",
+    );
+    expect(validateLoopbackProxyOrigin("http://[::1]:6179")).toBe(
+      "http://[::1]:6179",
+    );
+
+    for (const bad of [
+      "https://127.0.0.1:6179",
+      "http://192.168.1.50:6179",
+      "http://evil.example:6179",
+      "http://user:pass@127.0.0.1:6179",
+      "http://127.0.0.1:6179/extra",
+      "http://127.0.0.1:6179?a=1",
+      "http://[",
+      "",
+    ]) {
+      expect(() =>
+        createCompanionProxyTransport({
+          proxyOrigin: bad,
+          token: "tok",
+        }),
+      ).toThrowError(SurgeError);
+    }
+  });
+
+  it("produces relative asset paths in index.html when built cleanly without pre-existing dist/ (P2-1)", async () => {
+    const tempOutDir = mkdtempSync(
+      path.join(os.tmpdir(), "surge-dashboard-web-build-"),
+    );
+    try {
+      await viteBuild({
+        root: path.resolve(import.meta.dirname, ".."),
+        base: "./",
+        logLevel: "silent",
+        build: {
+          outDir: tempOutDir,
+          emptyOutDir: true,
+        },
+      });
+      const html = readFileSync(path.join(tempOutDir, "index.html"), "utf8");
+      expect(html).toContain("./assets/");
+      expect(html).not.toContain('src="/assets/');
+      expect(html).not.toContain('href="/assets/');
+    } finally {
+      rmSync(tempOutDir, { recursive: true, force: true });
+    }
   });
 });
