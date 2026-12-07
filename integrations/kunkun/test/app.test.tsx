@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
+import { SessionKeyStore } from "@surge-dashboard/core";
 import { App } from "../src/App.js";
 import type {
   ConnectHostFn,
@@ -233,5 +235,39 @@ describe("@surge-dashboard/kunkun frame App", () => {
     expect(document.cookie).not.toContain(SECRET_X_KEY);
     expect(window.location.href).not.toContain(SECRET_X_KEY);
     expect(document.body.innerHTML).not.toContain(SECRET_X_KEY);
+  });
+
+  it("clears SessionKeyStore on pagehide and component unmount (P3-3)", async () => {
+    const SECRET_X_KEY = "sentinel-kunkun-clear-on-hide";
+    const keyStore = new SessionKeyStore();
+    const { unmount } = render(
+      <App
+        keyStore={keyStore}
+        connectHost={createSyntheticConnectHost(SECRET_X_KEY)}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Surge HTTP API Key"), {
+      target: { value: SECRET_X_KEY },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("https://example.com/kunkun-frame"),
+      ).toBeTruthy();
+    });
+    expect(keyStore.getActiveSecrets()).toEqual([SECRET_X_KEY]);
+
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    expect(keyStore.getActiveSecrets()).toEqual([]);
+
+    // Re-populate and verify unmount also clears all keys
+    keyStore.setKey("local-default", SECRET_X_KEY);
+    expect(keyStore.getActiveSecrets()).toEqual([SECRET_X_KEY]);
+    unmount();
+    expect(keyStore.getActiveSecrets()).toEqual([]);
   });
 });

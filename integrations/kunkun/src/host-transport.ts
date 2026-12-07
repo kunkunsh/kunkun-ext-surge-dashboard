@@ -1,3 +1,4 @@
+import { RPCChannel, iframeChildTransport } from "kkrpc/browser";
 import type { SurgeRequest, SurgeResponse, SurgeTransport } from "@surge-dashboard/client";
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -6,14 +7,10 @@ import {
   type SurgeErrorCode,
   type SurgeReadOnlyRoute,
 } from "@surge-dashboard/contract";
-import {
-  SurgeError,
-  redactString,
-  validateApiKey,
-} from "@surge-dashboard/core";
+import { SurgeError, redactString, validateApiKey } from "@surge-dashboard/core";
 
-const KUNKUN_FRAME_API_MODULE: string = "@kunkunsh/api/frame";
 const X_KEY_QUERY_RE = /^x-?key$/i;
+const FORBIDDEN_QUERY_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_HOST_TIMEOUT_MS = 5_000;
 
 export interface ProfileNetworkRequest {
@@ -27,109 +24,120 @@ export interface ProfileNetworkRequest {
   readonly method: "GET";
   readonly path: SurgeReadOnlyRoute;
   readonly query?: Readonly<Record<string, string | number | boolean>>;
-  readonly headers: {
-    readonly "X-Key": string;
-  };
+  readonly headers: { readonly "X-Key": string };
   readonly timeoutMs?: number;
 }
-
 export interface ProfileNetworkResponse {
   readonly status: number;
   readonly statusText: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
 }
-
 export interface KunkunProfileNetworkHost {
   readonly network: {
     profileRequest(request: ProfileNetworkRequest): Promise<ProfileNetworkResponse>;
   };
 }
-
 export interface KunkunHostConnection {
   readonly host: KunkunProfileNetworkHost;
 }
-
 export type ConnectHostFn = () => Promise<KunkunHostConnection>;
-
 export interface KunkunFrameTransportOptions {
   readonly connectHost?: ConnectHostFn;
+}
+
+interface KunkunShellRemoteApi {
+  readonly host: KunkunProfileNetworkHost;
+  readonly frame?: {
+    hello?: (range: { min: number; max: number }) => Promise<{ protocolVersion?: number } | number>;
+    getSurface?: () => Promise<unknown>;
+    getTheme?: () => Promise<unknown>;
+    ready?: () => Promise<void>;
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isKunkunHostConnection(value: unknown): value is KunkunHostConnection {
-  if (!isRecord(value)) return false;
-  const host = value["host"];
-  if (!isRecord(host)) return false;
-  const network = host["network"];
-  if (!isRecord(network)) return false;
-  return typeof network["profileRequest"] === "function";
+export function resolveParentOrigin(): string {
+  const loc = globalThis.location as { ancestorOrigins?: { length: number; [i: number]: string } } | undefined;
+  const ancestor = loc?.ancestorOrigins && loc.ancestorOrigins.length > 0 ? loc.ancestorOrigins[0] : undefined;
+  const candidate = ancestor ?? (typeof document !== "undefined" ? document.referrer : "");
+  if (!candidate || candidate === "null") {
+    throw new SurgeError("FORBIDDEN_HOST", "Missing parent origin for Kunkun frame");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new SurgeError("FORBIDDEN_HOST", "Invalid parent origin for Kunkun frame");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new SurgeError("FORBIDDEN_HOST", "Untrusted parent origin protocol for Kunkun frame");
+  }
+  return parsed.origin;
 }
 
 export async function defaultConnectHost(): Promise<KunkunHostConnection> {
-  let mod: unknown;
+  const targetOrigin = resolveParentOrigin();
+  const transport = iframeChildTransport({ targetOrigin });
+  const noop = () => {};
+  const frameApi = {
+    onThemeChange: noop,
+    onServiceDependenciesChange: noop,
+    onKunkunEvent: noop,
+    onSurfaceChange: noop,
+    probeDragRegion: () => null,
+  };
+  const channel = new RPCChannel<typeof frameApi, KunkunShellRemoteApi>(transport, { expose: frameApi });
+  const remote = channel.getAPI();
+
+  let protocolVersion = 1;
   try {
-    mod = await import(/* @vite-ignore */ KUNKUN_FRAME_API_MODULE);
+    const helloResult = await remote.frame?.hello?.({ min: 1, max: 4 });
+    if (typeof helloResult === "number") protocolVersion = helloResult;
+    else if (isRecord(helloResult) && typeof helloResult["protocolVersion"] === "number") {
+      protocolVersion = helloResult["protocolVersion"];
+    }
   } catch {
-    throw new SurgeError(
-      "NETWORK_ERROR",
-      "Kunkun frame host API (@kunkunsh/api/frame) is unavailable in this environment",
-    );
+    protocolVersion = 1;
   }
 
-  if (!isRecord(mod) || typeof mod["connectHost"] !== "function") {
-    throw new SurgeError(
-      "NETWORK_ERROR",
-      "Kunkun frame host API does not export connectHost()",
-    );
+  if (protocolVersion >= 3) {
+    try { await remote.frame?.getSurface?.(); } catch { /* optional */ }
+    try { await remote.frame?.getTheme?.(); } catch { /* optional */ }
   }
+  try { await remote.frame?.ready?.(); } catch { /* optional */ }
 
-  const rawConnection: unknown = await (
-    mod["connectHost"] as () => Promise<unknown>
-  )();
-
-  if (!isKunkunHostConnection(rawConnection)) {
-    throw new SurgeError(
-      "NETWORK_ERROR",
-      "Kunkun host connection does not expose host.network.profileRequest()",
-    );
-  }
-
-  return rawConnection;
+  return { host: remote.host };
 }
 
-function extractSafeQuery(
-  rawUrl: string,
-): Record<string, string | number | boolean> | undefined {
-  const parsed = new URL(rawUrl);
-  const query: Record<string, string | number | boolean> = {};
+export function extractSafeQuery(rawUrl: string): Record<string, string | number | boolean> | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new SurgeError("INVALID_PROFILE", "Invalid request URL");
+  }
+  const query = Object.create(null) as Record<string, string | number | boolean>;
   let count = 0;
-
   for (const [key, value] of parsed.searchParams.entries()) {
     if (X_KEY_QUERY_RE.test(key)) {
-      throw new SurgeError(
-        "INVALID_PROFILE",
-        "Query parameters must not contain X-Key",
-      );
+      throw new SurgeError("INVALID_PROFILE", "Query parameters must not contain X-Key");
     }
+    if (FORBIDDEN_QUERY_KEYS.has(key)) continue;
     query[key] = value;
     count += 1;
   }
-
   return count > 0 ? query : undefined;
 }
 
-function sanitizeResponseHeaders(
-  headers: Readonly<Record<string, string>>,
-): Record<string, string> {
+function sanitizeResponseHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(headers)) {
     const lower = key.toLowerCase();
-    if (lower === "set-cookie") continue;
-    out[lower] = value;
+    if (lower !== "set-cookie") out[lower] = value;
   }
   return out;
 }
@@ -142,32 +150,23 @@ function mapKunkunErrorToSurgeError(err: unknown, secrets: readonly string[]): S
       err.status !== undefined ? { status: err.status } : undefined,
     );
   }
-
   let mappedCode: SurgeErrorCode = "NETWORK_ERROR";
   let rawMessage = "Kunkun host network request failed";
   let status: number | undefined;
-
   if (isRecord(err)) {
-    if (typeof err["message"] === "string" && err["message"].length > 0) {
-      rawMessage = err["message"];
-    }
+    if (typeof err["message"] === "string" && err["message"].length > 0) rawMessage = err["message"];
     const details = err["details"];
     if (isRecord(details)) {
       const parsedCode = SurgeErrorCodeSchema.safeParse(details["surgeErrorCode"]);
       if (parsedCode.success) mappedCode = parsedCode.data;
       if (typeof details["status"] === "number") status = details["status"];
-    } else if (err["code"] === "PERMISSION_DENIED") {
-      mappedCode = "FORBIDDEN_HOST";
-    } else if (err["code"] === "INVALID_INPUT") {
-      mappedCode = "INVALID_PROFILE";
-    } else if (err["code"] === "TIMEOUT") {
-      mappedCode = "TIMEOUT";
-    }
+    } else if (err["code"] === "PERMISSION_DENIED") mappedCode = "FORBIDDEN_HOST";
+    else if (err["code"] === "INVALID_INPUT") mappedCode = "INVALID_PROFILE";
+    else if (err["code"] === "TIMEOUT") mappedCode = "TIMEOUT";
     if (err["name"] === "AbortError") mappedCode = "TIMEOUT";
   } else if (typeof err === "string" && err.length > 0) {
     rawMessage = err;
   }
-
   return new SurgeError(
     mappedCode,
     redactString(rawMessage, secrets),
@@ -178,29 +177,19 @@ function mapKunkunErrorToSurgeError(err: unknown, secrets: readonly string[]): S
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) return Promise.reject(new SurgeError("TIMEOUT", "Request aborted"));
-
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(new SurgeError("TIMEOUT", "Request aborted"));
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (err: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(err);
-      },
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (err: unknown) => { signal.removeEventListener("abort", onAbort); reject(err); },
     );
   });
 }
 
-export function createKunkunFrameTransport(
-  options: KunkunFrameTransportOptions = {},
-): SurgeTransport {
+export function createKunkunFrameTransport(options: KunkunFrameTransportOptions = {}): SurgeTransport {
   const connect = options.connectHost ?? defaultConnectHost;
   let connectionPromise: Promise<KunkunHostConnection> | null = null;
-
   const getConnection = (): Promise<KunkunHostConnection> => {
     if (!connectionPromise) {
       connectionPromise = connect().catch((err: unknown) => {
@@ -212,14 +201,8 @@ export function createKunkunFrameTransport(
   };
 
   return {
-    async execute(
-      request: SurgeRequest,
-      signal?: AbortSignal,
-    ): Promise<SurgeResponse> {
-      if (signal?.aborted) {
-        throw new SurgeError("TIMEOUT", "Request aborted");
-      }
-
+    async execute(request: SurgeRequest, signal?: AbortSignal): Promise<SurgeResponse> {
+      if (signal?.aborted) throw new SurgeError("TIMEOUT", "Request aborted");
       const rawKey = request.headers["X-Key"] ?? request.headers["x-key"];
       if (typeof rawKey !== "string" || rawKey.length === 0) {
         throw new SurgeError("UNAUTHORIZED", "Missing X-Key header");
@@ -229,10 +212,11 @@ export function createKunkunFrameTransport(
 
       try {
         const query = extractSafeQuery(request.url);
-        const clampedTimeout = Math.min(
-          Math.max(1, Math.trunc(request.timeoutMs || DEFAULT_REQUEST_TIMEOUT_MS)),
-          MAX_HOST_TIMEOUT_MS,
-        );
+        const rawTimeout =
+          typeof request.timeoutMs === "number" && Number.isFinite(request.timeoutMs) && request.timeoutMs > 0
+            ? Math.trunc(request.timeoutMs)
+            : DEFAULT_REQUEST_TIMEOUT_MS;
+        const clampedTimeout = Math.min(Math.max(1, rawTimeout), MAX_HOST_TIMEOUT_MS);
 
         const payload: ProfileNetworkRequest = {
           profile: {
@@ -245,26 +229,17 @@ export function createKunkunFrameTransport(
           method: "GET",
           path: request.path,
           ...(query !== undefined ? { query } : {}),
-          headers: {
-            "X-Key": validKey,
-          },
+          headers: { "X-Key": validKey },
           timeoutMs: clampedTimeout,
         };
 
         const connection = await raceWithAbort(getConnection(), signal);
-        const response = await raceWithAbort(
-          connection.host.network.profileRequest(payload),
-          signal,
-        );
-
+        const response = await raceWithAbort(connection.host.network.profileRequest(payload), signal);
         if (response.status >= 300 && response.status < 400) {
-          throw new SurgeError(
-            "REDIRECT_BLOCKED",
-            `HTTP redirect (${response.status}) blocked`,
-            { status: response.status },
-          );
+          throw new SurgeError("REDIRECT_BLOCKED", `HTTP redirect (${response.status}) blocked`, {
+            status: response.status,
+          });
         }
-
         const byteLength = new TextEncoder().encode(response.body).byteLength;
         if (byteLength > request.maxResponseBytes) {
           throw new SurgeError(
@@ -272,7 +247,6 @@ export function createKunkunFrameTransport(
             `Response body (${byteLength} bytes) exceeds ${request.maxResponseBytes} byte limit`,
           );
         }
-
         return {
           status: response.status,
           headers: sanitizeResponseHeaders(response.headers),

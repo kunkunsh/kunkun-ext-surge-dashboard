@@ -12,6 +12,8 @@ import {
 import { SessionKeyStore, SurgeError } from "@surge-dashboard/core";
 import {
   createKunkunFrameTransport,
+  extractSafeQuery,
+  resolveParentOrigin,
   type ConnectHostFn,
   type ProfileNetworkRequest,
   type ProfileNetworkResponse,
@@ -81,7 +83,10 @@ describe("@surge-dashboard/kunkun host-transport, manifest & bundle", () => {
       private: boolean;
       license: string;
       type: string;
+      dependencies: Record<string, string>;
       kunkun: {
+        description?: string;
+        shortDescription?: string;
         permissions: string[];
         commands: { mode: string; main: string }[];
       };
@@ -91,6 +96,9 @@ describe("@surge-dashboard/kunkun host-transport, manifest & bundle", () => {
     expect(pkg.private).toBe(true);
     expect(pkg.license).toBe("Apache-2.0");
     expect(pkg.type).toBe("module");
+    expect(pkg.dependencies["kkrpc"]).toBeDefined();
+    expect(pkg.kunkun.description).toBe("Read-only Surge HTTP API dashboard");
+    expect(pkg.kunkun.shortDescription).toBeUndefined();
     expect(pkg.kunkun.permissions).toEqual(["network:profile-request"]);
     expect(pkg.kunkun.commands).toEqual(
       expect.arrayContaining([
@@ -116,7 +124,7 @@ describe("@surge-dashboard/kunkun host-transport, manifest & bundle", () => {
     for (const file of files) {
       const content = readFileSync(file, "utf8");
       expect(content).not.toMatch(/addEventListener\s*\(\s*["']message["']/);
-      expect(content).not.toMatch(/targetOrigin/);
+      expect(content).not.toMatch(/targetOrigin\s*:\s*["']\*["']/);
       expect(content).not.toMatch(/\bfetch\s*\(/);
       expect(content).not.toMatch(/from\s+["']node:/);
       expect(content).not.toMatch(/companion-proxy/);
@@ -410,13 +418,126 @@ describe("@surge-dashboard/kunkun host-transport, manifest & bundle", () => {
 
       for (const file of builtFiles) {
         const bundle = readFileSync(file, "utf8");
+        expect(bundle).not.toContain("@kunkunsh/api");
         expect(bundle).not.toContain("companion-proxy");
         expect(bundle).not.toContain("node-transport");
-        expect(bundle).not.toMatch(/addEventListener\(\s*["']message["']/);
+        expect(bundle).not.toMatch(/window\.addEventListener\(\s*["']message["']/);
         expect(bundle).not.toMatch(/postMessage\([^)]*,\s*["']\*["']/);
       }
     } finally {
       rmSync(tempOutDir, { recursive: true, force: true });
     }
+  });
+
+  it("extractSafeQuery skips prototype-pollution keys, rejects x-key, and maps malformed URLs to INVALID_PROFILE (P3-1)", () => {
+    const safe = extractSafeQuery(
+      "http://127.0.0.1:6171/v1/policies?include_external=true&__proto__=polluted&constructor=bad&prototype=bad",
+    );
+    expect(safe).toEqual({ include_external: "true" });
+    expect(Object.getPrototypeOf(safe)).toBeNull();
+
+    expect(() =>
+      extractSafeQuery("http://127.0.0.1:6171/v1/policies?x-key=secret"),
+    ).toThrowError(SurgeError);
+
+    let malformedErr: unknown;
+    try {
+      extractSafeQuery("not-a-valid-url");
+    } catch (err) {
+      malformedErr = err;
+    }
+    expect(malformedErr).toBeInstanceOf(SurgeError);
+    expect((malformedErr as SurgeError).code).toBe("INVALID_PROFILE");
+  });
+
+  it("normalizes non-finite timeoutMs to DEFAULT_REQUEST_TIMEOUT_MS and clamps positive values (P3-2)", async () => {
+    const recordedTimeouts: number[] = [];
+    const transport = createKunkunFrameTransport({
+      connectHost: async () => ({
+        host: {
+          network: {
+            async profileRequest(req) {
+              recordedTimeouts.push(req.timeoutMs ?? -1);
+              return { status: 200, statusText: "OK", headers: {}, body: "{}" };
+            },
+          },
+        },
+      }),
+    });
+
+    const baseReq = {
+      method: "GET" as const,
+      url: "http://127.0.0.1:6171/v1/policies",
+      path: "/v1/policies" as const,
+      headers: { "X-Key": "test-key" },
+      maxResponseBytes: 5_000_000,
+      profile: {
+        id: "p1",
+        label: "Local",
+        scheme: "http" as const,
+        host: "127.0.0.1",
+        port: 6171,
+        allowInsecureRemoteHttp: false,
+        canonicalHost: "127.0.0.1",
+        hostKind: "ipv4" as const,
+        addressClass: "loopback" as const,
+        origin: "http://127.0.0.1:6171",
+      },
+    };
+
+    for (const timeoutMs of [Number.NaN, Number.POSITIVE_INFINITY, -100, 99_999, 1234.9]) {
+      await transport.execute({ ...baseReq, timeoutMs });
+    }
+    expect(recordedTimeouts).toEqual([5000, 5000, 5000, 5000, 1234]);
+  });
+
+  it("cancels in-flight and pre-aborted requests via AbortSignal as TIMEOUT (P3-3)", async () => {
+    const transport = createKunkunFrameTransport({
+      connectHost: async () => ({
+        host: {
+          network: {
+            profileRequest() {
+              return new Promise<ProfileNetworkResponse>(() => {
+                // Intentionally never resolves
+              });
+            },
+          },
+        },
+      }),
+    });
+
+    const keyStore = new SessionKeyStore();
+    keyStore.setKey("p1", "test-key");
+    const client = new SurgeClient({
+      profile: {
+        id: "p1",
+        label: "Local",
+        scheme: "http",
+        host: "127.0.0.1",
+        port: 6171,
+        allowInsecureRemoteHttp: false,
+      },
+      keyStore,
+      transport,
+    });
+
+    // Pre-aborted
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(client.getPolicies(undefined, preAborted.signal)).rejects.toSatisfy(
+      (err: unknown) => err instanceof SurgeError && err.code === "TIMEOUT",
+    );
+
+    // Aborted while in-flight
+    const inFlight = new AbortController();
+    const pending = client.getPolicies(undefined, inFlight.signal);
+    inFlight.abort();
+    await expect(pending).rejects.toSatisfy(
+      (err: unknown) => err instanceof SurgeError && err.code === "TIMEOUT",
+    );
+  });
+
+  it("resolveParentOrigin fails closed when parent origin is missing in non-iframe environment", () => {
+    expect(() => resolveParentOrigin()).toThrowError(SurgeError);
   });
 });

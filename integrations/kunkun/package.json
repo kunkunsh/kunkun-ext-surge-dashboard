@@ -7,7 +7,7 @@
   "kunkun": {
     "identifier": "sh.kunkun.surge-dashboard",
     "name": "Surge Dashboard",
-    "shortDescription": "Read-only Surge HTTP API dashboard",
+    "description": "Read-only Surge HTTP API dashboard",
     "permissions": [
       "network:profile-request"
     ],
@@ -32,6 +32,7 @@
     "@surge-dashboard/contract": "workspace:*",
     "@surge-dashboard/core": "workspace:*",
     "@surge-dashboard/web-ui": "workspace:*",
+    "kkrpc": "^2.1.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

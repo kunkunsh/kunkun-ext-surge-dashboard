@@ -14,10 +14,14 @@ import {
 
 export interface AppProps {
   readonly connectHost?: ConnectHostFn;
+  readonly keyStore?: SessionKeyStore;
 }
 
-export function App({ connectHost }: AppProps = {}) {
-  const keyStore = useMemo(() => new SessionKeyStore(), []);
+export function App({ connectHost, keyStore: providedKeyStore }: AppProps = {}) {
+  const keyStore = useMemo(
+    () => providedKeyStore ?? new SessionKeyStore(),
+    [providedKeyStore],
+  );
   const profileStorage = useMemo(
     () => createSafeProfileStorage([DEFAULT_LOCAL_PROFILE]),
     [],
