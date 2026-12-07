@@ -11,7 +11,9 @@
   "scripts": {
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
-    "build": "pnpm -r --if-present build"
+    "test:e2e": "vitest run --config tests/e2e/vitest.config.ts",
+    "build": "pnpm -r --if-present build",
+    "audit:cleanroom": "node scripts/audit-cleanroom.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

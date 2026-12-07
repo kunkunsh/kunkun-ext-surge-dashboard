@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit and integration tests
+        run: pnpm test
+
+      - name: End-to-end tests
+        run: pnpm run test:e2e
+
+      - name: Build standalone web app
+        run: pnpm --filter @surge-dashboard/web build
+
+      - name: Build Kunkun frame integration
+        run: pnpm --filter @surge-dashboard/kunkun build
+
+      - name: Clean-room IP & license audit
+        run: pnpm run audit:cleanroom
